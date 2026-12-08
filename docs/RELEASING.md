@@ -3,7 +3,7 @@
 A release is one Git tag. Pushing `vX.Y.Z` runs [`.github/workflows/release.yml`](../.github/workflows/release.yml), which:
 
 1. **CLI**: GoReleaser builds `dan` for macOS and Linux (amd64 and arm64) and creates the GitHub release with `dan_X.Y.Z_<os>_<arch>.tar.gz` archives and `checksums.txt`.
-2. **App**: a macOS runner builds a universal `Dan.app`, signs it (and notarizes it if the secrets below exist), and uploads `Dan.dmg` and `Dan.zip` to the same release.
+2. **App**: a macOS runner (Intel, `macos-15-intel`) builds a universal `Dan.app`, signs it (and notarizes it if the secrets below exist), and uploads `Dan.dmg` and `Dan.zip` to the same release.
 3. **Homebrew**: generates `Formula/dan.rb` and `Casks/dan-app.rb` from the release checksums and pushes them to the tap repository.
 
 ```bash
@@ -80,5 +80,7 @@ scripts/homebrew/cask.sh 0.1.0 "$(shasum -a 256 app/build/Dan.zip | cut -d' ' -f
 - **cli**: `gofmt`, `go vet` and `go test -race` on Linux.
 - **goreleaser**: `goreleaser check` and a snapshot build, then generates the formula from the snapshot's checksums and runs `dan version`.
 - **macos**: Go tests, `swift test`, and a full `build-app.sh`. The unsigned `Dan.app` is uploaded as a workflow artifact.
+
+Both macOS jobs run on `macos-15-intel`, because jobs on GitHub's arm64 macOS runners were often cancelled before a runner picked them up. The app is still built for both Apple silicon and Intel. GitHub is retiring its Intel macOS images, so switch back to `macos-15` (or newer) when that happens.
 
 macOS runners use 10 times as many Actions minutes as Linux runners on private repositories. They are free on public ones.

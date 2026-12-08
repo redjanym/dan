@@ -35,7 +35,10 @@ jobs:
   app:
     name: macOS app
     needs: cli
-    runs-on: macos-15
+    # Intel runner: GitHub's macOS arm64 runners often sit in the queue until
+    # the job is cancelled. Swift builds the app for both architectures here,
+    # so the result is the same universal Dan.app.
+    runs-on: macos-15-intel
     outputs:
       notarized: ${{ steps.build.outputs.notarized }}
     env:
