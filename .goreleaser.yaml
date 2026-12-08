@@ -1,0 +1,48 @@
+# Builds the dan CLI for macOS and Linux and publishes a GitHub release.
+# The Homebrew formula is generated from this release's checksums by
+# .github/workflows/release.yml (scripts/homebrew/formula.sh).
+version: 2
+project_name: dan
+
+builds:
+  - id: dan
+    dir: cli
+    main: ./cmd/dan
+    binary: dan
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: dan
+    formats: [tar.gz]
+    name_template: "dan_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^chore:"
+      - "^ci:"
+      - "^test:"
+
+release:
+  prerelease: auto
+  name_template: "Dan {{ .Version }}"
+  footer: |
+    ## Install
+
+    **CLI**: `brew install redjanym/tap/dan`, or download an archive below.
+
+    **Menu bar app**: download **Dan.dmg** below (macOS 13 Ventura or later, Apple silicon and Intel), or `brew install --cask redjanym/tap/dan-app`.
