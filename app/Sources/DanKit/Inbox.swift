@@ -178,11 +178,7 @@ public struct Inbox: Sendable {
             return []
         case .disconnected(let connection):
             guard let sessionID = connections.removeValue(forKey: connection) else { return [] }
-            if sessions[sessionID]?.connection == connection {
-                sessions[sessionID]?.connection = nil
-                sessions[sessionID]?.state = "ended"
-                sessions[sessionID]?.note = nil
-            }
+            end(session: sessionID, on: connection)
             pruneSessions()
             return []
         case .received(let connection, let envelope):
@@ -195,6 +191,12 @@ public struct Inbox: Sendable {
         switch envelope.type {
         case T.hello:
             let info = envelope.session ?? SessionInfo(id: "connection-\(connection)")
+            if let previous = connections[connection], previous != info.id {
+                // The connection introduced itself again as another session:
+                // the first one must not stay "connected" forever.
+                end(session: previous, on: connection)
+                pruneSessions()
+            }
             connections[connection] = info.id
             var session = sessions[info.id] ?? SessionState(info: info, connection: connection, state: "idle", connectedAt: now, lastActivity: now)
             session.info = info
@@ -272,6 +274,14 @@ public struct Inbox: Sendable {
         connections[connection] = id
         sessions[id] = SessionState(info: SessionInfo(id: id), connection: connection, state: "idle", connectedAt: now, lastActivity: now)
         return id
+    }
+
+    /// Marks a session as ended, unless it has moved to a newer connection.
+    private mutating func end(session sessionID: String, on connection: ConnectionID) {
+        guard sessions[sessionID]?.connection == connection else { return }
+        sessions[sessionID]?.connection = nil
+        sessions[sessionID]?.state = "ended"
+        sessions[sessionID]?.note = nil
     }
 
     /// Forgets ended sessions that have no messages left.

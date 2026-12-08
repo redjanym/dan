@@ -18,6 +18,8 @@ public enum BridgeError: Error, Equatable, CustomStringConvertible {
     /// Another process is already listening on the socket (Dan is running).
     case alreadyRunning(String)
     case pathTooLong(String)
+    /// Something that isn't a socket is in the way. Dan won't delete it.
+    case notASocket(String)
     case system(String, Int32)
 
     public var description: String {
@@ -26,6 +28,8 @@ public enum BridgeError: Error, Equatable, CustomStringConvertible {
             return "Another copy of Dan is already listening on \(path)."
         case .pathTooLong(let path):
             return "The socket path is too long: \(path)"
+        case .notASocket(let path):
+            return "\(path) exists and is not a socket. Move it away, or choose another socket path."
         case .system(let call, let code):
             return "\(call) failed: \(String(cString: strerror(code)))"
         }
@@ -36,8 +40,14 @@ public enum BridgeError: Error, Equatable, CustomStringConvertible {
 ///
 /// It uses plain POSIX sockets and one thread per connection, which is ample
 /// for a handful of local CLI sessions and keeps the code portable (the tests
-/// run on Linux). Socket file permissions (0600, in a 0700 directory) restrict
-/// access to the current user.
+/// run on Linux).
+///
+/// Only the current user may connect: clients can make the app speak, read
+/// what the human answers and see every session's messages. Two things
+/// enforce that. The socket file is created with mode 0600 (in a 0700
+/// directory when Dan creates it), and every accepted connection is checked
+/// against the user ID of the process on the other end, which still holds
+/// when the socket lives in a shared directory or its mode was changed.
 public final class BridgeServer: @unchecked Sendable {
     public let path: String
     public let events: AsyncStream<BridgeEvent>
@@ -79,28 +89,45 @@ public final class BridgeServer: @unchecked Sendable {
             atPath: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
 
-        if FileManager.default.fileExists(atPath: path) {
+        var address = try BridgeServer.address(for: path)
+
+        var existing = stat()
+        if lstat(path, &existing) == 0 {
+            // The path can come from $DAN_SOCKET or the defaults: only ever
+            // remove a leftover socket, never a file that happens to be there.
+            guard existing.st_mode & S_IFMT == S_IFSOCK else {
+                throw BridgeError.notASocket(path)
+            }
             if BridgeServer.canConnect(to: path) {
                 throw BridgeError.alreadyRunning(path)
             }
             unlink(path)  // stale socket from a previous run
         }
 
-        var address = try BridgeServer.address(for: path)
         let fd = socket(AF_UNIX, socketStreamType, 0)
         guard fd >= 0 else { throw BridgeError.system("socket", errno) }
 
+        // bind() creates the socket file with the permissions the umask
+        // allows. Restrict it for the duration of the call so the socket is
+        // never, not even for a moment, open to other users.
+        let previousMask = umask(0o177)
         let bound = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
+        let bindError = errno
+        umask(previousMask)
         guard bound == 0 else {
+            closeDescriptor(fd)
+            throw BridgeError.system("bind", bindError)
+        }
+        guard chmod(path, 0o600) == 0 else {
             let code = errno
             closeDescriptor(fd)
-            throw BridgeError.system("bind", code)
+            unlink(path)
+            throw BridgeError.system("chmod", code)
         }
-        chmod(path, 0o600)
         guard listen(fd, 16) == 0 else {
             let code = errno
             closeDescriptor(fd)
@@ -184,7 +211,15 @@ public final class BridgeServer: @unchecked Sendable {
             }
             if ready == 0 { continue }
             let client = accept(listener, nil, nil)
-            if client < 0 { continue }
+            if client < 0 {
+                // Out of descriptors, for example: don't spin while it lasts.
+                if errno != EINTR && errno != ECONNABORTED { usleep(100_000) }
+                continue
+            }
+            guard BridgeServer.peerUserID(of: client) == geteuid() else {
+                closeDescriptor(client)  // another user's process
+                continue
+            }
             configure(client)
             let id: ConnectionID = locked {
                 let id = nextID
@@ -258,6 +293,21 @@ public final class BridgeServer: @unchecked Sendable {
         return address
     }
 
+    /// The user ID of the process on the other end of a connected socket.
+    static func peerUserID(of fd: Int32) -> uid_t? {
+        #if canImport(Darwin)
+        var uid: uid_t = 0
+        var gid: gid_t = 0
+        guard getpeereid(fd, &uid, &gid) == 0 else { return nil }
+        return uid
+        #else
+        var credentials = LinuxPeerCredentials()
+        var length = socklen_t(MemoryLayout<LinuxPeerCredentials>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0 else { return nil }
+        return credentials.uid
+        #endif
+    }
+
     /// True if something accepts connections at `path`.
     public static func canConnect(to path: String) -> Bool {
         guard var address = try? BridgeServer.address(for: path) else { return false }
@@ -275,6 +325,14 @@ public final class BridgeServer: @unchecked Sendable {
 
 #if canImport(Glibc)
 let socketStreamType = Int32(SOCK_STREAM.rawValue)
+
+/// `struct ucred`, which Glibc only declares with _GNU_SOURCE and Swift
+/// therefore can't see.
+private struct LinuxPeerCredentials {
+    var pid: pid_t = 0
+    var uid: uid_t = 0
+    var gid: gid_t = 0
+}
 #else
 let socketStreamType = SOCK_STREAM
 #endif
