@@ -270,14 +270,7 @@ final class BridgeServerTests: XCTestCase {
 
     func testReplacesStaleSocket() throws {
         let path = directory + "/stale.sock"
-        // A socket nobody listens on any more, as a crash leaves behind.
-        let stale = socket(AF_UNIX, socketStreamType, 0)
-        var address = try BridgeServer.address(for: path)
-        let bound = withUnsafePointer(to: &address) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(stale, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        XCTAssertEqual(bound, 0)
-        closeDescriptor(stale)
+        try leaveStaleSocket(at: path)
         XCTAssertFalse(BridgeServer.canConnect(to: path))
 
         let server = BridgeServer(path: path)
@@ -328,4 +321,18 @@ final class BridgeServerTests: XCTestCase {
             XCTAssertEqual(error as? BridgeError, .pathTooLong(path))
         }
     }
+}
+
+/// Leaves a socket file nobody listens on, as a crash does. A free function,
+/// because inside an XCTestCase `bind` means Cocoa bindings on macOS.
+private func leaveStaleSocket(at path: String) throws {
+    let fd = socket(AF_UNIX, socketStreamType, 0)
+    defer { closeDescriptor(fd) }
+    var address = try BridgeServer.address(for: path)
+    let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard bound == 0 else { throw BridgeError.system("bind", errno) }
 }
