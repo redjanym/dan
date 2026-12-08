@@ -1,0 +1,1 @@
+{"type":"message","id":"m-1","kind":"question","text":"The tests need a database. Should I use SQLite or Postgres? I recommend SQLite for now.","detail":"I looked at the repository and there is no database configured yet…","expects_reply":true}

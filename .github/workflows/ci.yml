@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: CLI (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Run gofmt on:"; echo "$unformatted"; exit 1; fi
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  goreleaser:
+    name: GoReleaser config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --skip=publish
+      - name: Homebrew formula from the snapshot
+        run: |
+          version=$(jq -r .version dist/metadata.json)
+          scripts/homebrew/formula.sh "$version" dist/checksums.txt > dan.rb
+          ruby -c dan.rb
+          tar -xzf "dist/dan_${version}_linux_amd64.tar.gz" dan
+          ./dan version
+
+  macos:
+    name: App + CLI (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - name: CLI tests
+        working-directory: cli
+        run: go test -count=1 ./...
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: DanKit tests
+        working-directory: app
+        run: swift test
+      - name: Build Dan.app
+        working-directory: app
+        env:
+          VERSION: 0.0.0-ci.${{ github.run_number }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/build-app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dan-app-${{ github.run_number }}
+          path: |
+            app/build/Dan.dmg
+            app/build/Dan.zip
+          retention-days: 14
