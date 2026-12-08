@@ -6,13 +6,15 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
+# Each job asks for what it needs.
+permissions: {}
 
 jobs:
   cli:
     name: CLI release (GoReleaser)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the release
     steps:
       - uses: actions/checkout@v5
         with:
@@ -39,6 +41,8 @@ jobs:
     # the job is cancelled. Swift builds the app for both architectures here,
     # so the result is the same universal Dan.app.
     runs-on: macos-15-intel
+    permissions:
+      contents: write # uploads Dan.dmg and Dan.zip to the release
     outputs:
       notarized: ${{ steps.build.outputs.notarized }}
     env:
@@ -96,6 +100,8 @@ jobs:
     # Pre-releases (v1.2.3-beta.1) don't update Homebrew.
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # the tap is pushed with its own token
     env:
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
       TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'redjanym/homebrew-tap' }}
