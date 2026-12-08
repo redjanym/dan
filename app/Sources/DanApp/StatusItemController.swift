@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
     var onPopoverShown: (@MainActor () -> Void)?
+    var onPopoverClosed: (@MainActor () -> Void)?
 
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
@@ -65,15 +66,23 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    var isPopoverShown: Bool { popover.isShown }
+
     func popoverDidShow(_ notification: Notification) {
         onPopoverShown?()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        onPopoverClosed?()
     }
 
     private func showMenu() {
         let menu = NSMenu()
         addItem(to: menu, "Play Latest Message", #selector(playLatest), enabled: !model.inbox.messages.isEmpty)
-        addItem(to: menu, model.isRecording ? "Send Reply" : "Reply by Voice  \(Preferences.hotKey == .off ? "" : Preferences.hotKey.label)",
-                #selector(toggleRecording), enabled: model.isRecording || model.inbox.replyDestination() != nil)
+        let voiceTitle = model.isRecording ? "Send Reply"
+            : model.isListening ? "Cancel Voice Reply"
+            : "Reply by Voice  \(Preferences.hotKey == .off ? "" : Preferences.hotKey.label)"
+        addItem(to: menu, voiceTitle, #selector(toggleRecording), enabled: model.isListening || model.inbox.replyDestination() != nil)
         if model.speech.speakingID != nil {
             addItem(to: menu, "Stop Speaking", #selector(stopSpeaking))
         }

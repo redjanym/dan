@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import DanKit
+import os
 import SwiftUI
 
 /// The app's state: the socket server, the inbox, playback and replies.
@@ -13,6 +14,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var inbox: Inbox
     @Published private(set) var serverError: String?
     @Published private(set) var notice: String?
+    /// The System Settings pane that fixes the problem in `notice`, if any.
+    @Published private(set) var noticeSettings: URL?
     /// Messages whose automatic playback was held because the microphone
     /// was in use (probably a call).
     @Published private(set) var heldForCall: Set<String> = []
@@ -35,11 +38,16 @@ final class AppModel: ObservableObject {
     var onDismiss: (@MainActor (String) -> Void)?
     /// Recording started for a reply to this message (if any).
     var onListening: (@MainActor (String?) -> Void)?
+    /// Shows a problem to the user even when the popover is closed: the
+    /// message and the System Settings pane that fixes it, if any.
+    var onProblem: (@MainActor (String, URL?) -> Void)?
 
     private var server: BridgeServer?
     private var events: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var replyCounter = 0
+    /// The recorder is still starting (macOS may be asking for permission).
+    private var startPending = false
 
     init() {
         Preferences.registerDefaults()
@@ -89,9 +97,12 @@ final class AppModel: ObservableObject {
     // MARK: - Derived state
 
     var isRecording: Bool { recorder.isRecording }
+    /// True from the moment a voice reply is requested until it is sent or
+    /// cancelled, including while macOS asks for permission.
+    var isListening: Bool { recordingDestination != nil }
 
     var iconState: IconState {
-        if recorder.isRecording { return .listening }
+        if isListening { return .listening }
         if speech.speakingID != nil { return .speaking }
         if serverError != nil { return .offline }
         if !inbox.awaitingReply.isEmpty || !inbox.unplayed.isEmpty { return .unread }
@@ -138,7 +149,7 @@ final class AppModel: ObservableObject {
     }
 
     private func announce(_ message: InboxMessage) {
-        let busy = recorder.isRecording
+        let busy = isListening
         let onCall = Preferences.holdWhileMicInUse && !busy && MicMonitor.isInputInUse()
         let autoPlay = Preferences.autoPlay && !busy && !onCall
         if Preferences.autoPlay && onCall {
@@ -159,7 +170,7 @@ final class AppModel: ObservableObject {
     // MARK: - Playback
 
     func play(_ id: String) {
-        guard let message = inbox.message(withID: id), !recorder.isRecording else { return }
+        guard let message = inbox.message(withID: id), !isListening else { return }
         inbox.markPlayed(id)
         heldForCall.remove(id)
         speech.speak(spokenText(for: message), id: id)
@@ -208,7 +219,7 @@ final class AppModel: ObservableObject {
     // MARK: - Replies
 
     func toggleRecording(for messageID: String? = nil) {
-        if recorder.isRecording {
+        if isListening {
             finishRecording(send: true)
         } else {
             startRecording(for: messageID)
@@ -216,16 +227,18 @@ final class AppModel: ObservableObject {
     }
 
     func startRecording(for messageID: String? = nil) {
-        guard !recorder.isRecording else { return }
+        guard !isListening, !startPending, !recorder.isRecording else { return }
         guard let destination = inbox.replyDestination(preferred: messageID ?? replyFocus) else {
             show("No agent is connected. Start one with dan in a terminal.")
             return
         }
         speech.stop()
-        notice = nil
+        clearNotice()
         recordingDestination = destination
+        startPending = true
         onListening?(destination.messageID)
         Task {
+            defer { startPending = false }
             do {
                 try await recorder.start(
                     localeIdentifier: Preferences.recognitionLocale,
@@ -233,18 +246,32 @@ final class AppModel: ObservableObject {
                 ) { [weak self] in
                     self?.finishRecording(send: true)
                 }
-                if Preferences.chime { NSSound(named: "Pop")?.play() }
             } catch {
+                voiceLog.error("could not start listening: \(error.localizedDescription, privacy: .public)")
+                guard recordingDestination != nil else { return }  // cancelled meanwhile
                 recordingDestination = nil
-                show(error.localizedDescription)
-                if let id = destination.messageID { onDismiss?(id) }
+                report(error.localizedDescription, settings: (error as? VoiceRecorder.Failure)?.settingsURL)
+                return
             }
+            guard recordingDestination != nil else {
+                // Cancelled while macOS was asking for permission.
+                _ = await recorder.stop()
+                return
+            }
+            if Preferences.chime { NSSound(named: "Pop")?.play() }
         }
     }
 
     func finishRecording(send: Bool) {
-        guard recorder.isRecording else { return }
         let destination = recordingDestination
+        guard recorder.isRecording else {
+            // Still starting (for example, a permission prompt is open):
+            // cancel, and let startRecording stop the recorder if it starts.
+            guard destination != nil else { return }
+            recordingDestination = nil
+            if let id = destination?.messageID { onDismiss?(id) }
+            return
+        }
         Task {
             let text = await recorder.stop()
             recordingDestination = nil
@@ -253,11 +280,24 @@ final class AppModel: ObservableObject {
                 return
             }
             guard !text.isEmpty else {
-                show("I didn't catch that. Try again, or type your reply.")
+                if let failure = recorder.recognitionError {
+                    report("Speech recognition failed: \(failure)", settings: SettingsPane.dictation)
+                } else if recorder.peakLevel < 0.0002 {
+                    report("Dan heard only silence. Check your input in Sound settings and Dan's microphone access.", settings: SettingsPane.sound)
+                } else {
+                    report("I didn't catch that. Try again, or type your reply.", settings: nil)
+                }
                 return
             }
             sendReply(text, source: DanProtocol.Source.voice, to: destination)
         }
+    }
+
+    /// Shows a problem in the popover and in a notice under the menu bar.
+    private func report(_ message: String, settings: URL?) {
+        voiceLog.error("voice reply problem: \(message, privacy: .public)")
+        show(message, settings: settings)
+        onProblem?(message, settings)
     }
 
     func sendDraft() {
@@ -282,7 +322,7 @@ final class AppModel: ObservableObject {
         }
         let (envelope, connection) = result
         send(envelope, to: connection)
-        notice = nil
+        clearNotice()
         if let id = destination.messageID {
             heldForCall.remove(id)
             onDismiss?(id)
@@ -291,11 +331,13 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private func show(_ message: String) {
+    private func show(_ message: String, settings: URL? = nil) {
         notice = message
+        noticeSettings = settings
     }
 
     func clearNotice() {
         notice = nil
+        noticeSettings = nil
     }
 }

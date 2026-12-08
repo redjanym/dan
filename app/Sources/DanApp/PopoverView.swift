@@ -35,7 +35,7 @@ private struct HeaderView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            OrbView(mode: model.isRecording ? .listening : (model.speech.speakingID != nil ? .speaking : .idle), level: model.recorder.level)
+            OrbView(mode: model.isListening ? .listening : (model.speech.speakingID != nil ? .speaking : .idle), level: model.recorder.level)
                 .frame(width: 28, height: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Dan").font(.system(size: 14, weight: .semibold))
@@ -359,17 +359,19 @@ private struct ReplyComposer: View {
                         .font(.caption)
                 }
             }
-            if model.isRecording {
+            if model.isListening {
                 HStack(spacing: 10) {
                     OrbView(mode: .listening, level: model.recorder.level)
                         .frame(width: 26, height: 26)
-                    Text(model.recorder.transcript.isEmpty ? "Listening…" : model.recorder.transcript)
+                    Text(!model.isRecording ? "Starting the microphone…"
+                         : model.recorder.transcript.isEmpty ? "Listening…" : model.recorder.transcript)
                         .font(.system(size: 12))
                         .lineLimit(3)
                         .truncationMode(.head)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Send") { model.finishRecording(send: true) }
                         .keyboardShortcut(.defaultAction)
+                        .disabled(!model.isRecording)
                     Button("Cancel") { model.finishRecording(send: false) }
                 }
             } else {
@@ -397,10 +399,17 @@ private struct ReplyComposer: View {
             }
             if let notice = model.notice {
                 HStack(alignment: .top) {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let url = model.noticeSettings {
+                            Button("Open System Settings") { _ = NSWorkspace.shared.open(url) }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                        }
+                    }
                     Spacer()
                     Button {
                         model.clearNotice()

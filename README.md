@@ -173,6 +173,20 @@ Settings (the gear in the popover, or right-click the icon and choose Settings�
 
 For the most natural speech, download a Premium or Enhanced voice in **System Settings › Accessibility › Spoken Content › System Voice › Manage Voices**, then choose it in Dan's settings.
 
+### If voice replies don't work
+
+When Dan can't listen, the notice says why and its gear button opens the System Settings pane that fixes it. The usual causes:
+
+- **Dan isn't allowed to use the microphone or speech recognition.** Turn Dan on in **System Settings › Privacy & Security › Microphone** and **› Speech Recognition**, then try again.
+- **Dictation is off.** Speech recognition needs it on (**System Settings › Keyboard › Dictation**). On a work Mac, your organization may block it, and the notice then says speech recognition is restricted.
+- **Dan hears only silence.** Pick the right input in **System Settings › Sound › Input** and check that its level moves when you speak.
+
+To see what happened step by step, run this in Terminal, then reply by voice:
+
+```bash
+log stream --predicate 'subsystem == "io.github.redjanym.dan"' --level debug
+```
+
 ## Privacy
 
 - `dan` and Dan.app talk over a Unix socket at `~/.dan/dan.sock`. Only your user can open it (mode `0600` in a `0700` folder). Nothing listens on the network.
