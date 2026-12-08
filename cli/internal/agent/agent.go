@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -92,7 +93,8 @@ func Names() []string {
 
 // New returns the named agent, resolving its executable.
 func New(name string, o Options) (Agent, error) {
-	f, ok := registry[strings.ToLower(name)]
+	name = strings.ToLower(strings.TrimSpace(name))
+	f, ok := registry[name]
 	if !ok {
 		return nil, fmt.Errorf("unknown agent %q (supported: %s)", name, strings.Join(Names(), ", "))
 	}
@@ -105,9 +107,16 @@ func New(name string, o Options) (Agent, error) {
 	if o.Binary == "" {
 		o.Binary = BinaryFor(name)
 	}
-	if _, err := exec.LookPath(o.Binary); err != nil {
+	path, err := exec.LookPath(o.Binary)
+	if err != nil {
 		return nil, fmt.Errorf("%s not found (looked for %q); install it or pass --agent-bin", name, o.Binary)
 	}
+	// The agent runs in o.Dir, where a relative path would point somewhere
+	// else than the executable that was just found.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	o.Binary = path
 	return f.make(o), nil
 }
 

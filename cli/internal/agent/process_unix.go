@@ -5,7 +5,6 @@ package agent
 import (
 	"os/exec"
 	"syscall"
-	"time"
 )
 
 // setupProcess runs the agent in its own process group so that cancelling a
@@ -19,5 +18,12 @@ func setupProcess(cmd *exec.Cmd) {
 		}
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = gracePeriod
+}
+
+// killTree kills the agent's whole process group.
+func killTree(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 }

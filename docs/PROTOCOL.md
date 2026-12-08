@@ -5,8 +5,8 @@ The `dan` CLI and Dan.app talk over a Unix domain socket using newline-delimited
 ## Transport
 
 - **Socket:** `$DAN_SOCKET` if set, otherwise `~/.dan/dan.sock`.
-- **Server:** Dan.app listens. It creates `~/.dan` with mode `0700` and the socket with mode `0600`, so only the same user can connect. A second app instance finds the socket alive and refuses to start. A stale socket file left by a crash is replaced.
-- **Clients:** each `dan` session, `dan ask` and `dan say` opens one connection. Sessions reconnect on their own (backoff from 250 ms to 3 s) if the app quits or starts later.
+- **Server:** Dan.app listens. It creates `~/.dan` with mode `0700` and the socket with mode `0600`, and it closes any connection whose peer runs as a different user, so only the same user can connect even when the socket is placed in a shared directory. A second app instance finds the socket alive and refuses to start. A stale socket left by a crash is replaced. Anything else at that path is left alone and the app reports an error.
+- **Clients:** each `dan` session, `dan ask` and `dan say` opens one connection. Sessions reconnect on their own (backoff from 250 ms to 3 s) if the app quits or starts later. Replies become prompts for the agent, so `dan` connects only to a socket owned by the user running it and reports anything else as untrusted.
 - **Framing:** one JSON object per line, UTF-8, terminated by `\n`. Empty lines are ignored and a trailing `\r` is stripped. A line longer than 1 MiB is a protocol error and closes the connection.
 - **Unknown fields** must be ignored, and so must unknown `type` values. Absent optional fields are omitted, not sent as `null`.
 

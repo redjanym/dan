@@ -2,11 +2,14 @@
 
 package agent
 
-import (
-	"os/exec"
-	"time"
-)
+import "os/exec"
 
 func setupProcess(cmd *exec.Cmd) {
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = gracePeriod
+}
+
+func killTree(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 }

@@ -5,12 +5,16 @@
 // progress updates are dropped (they are printed in the terminal anyway), but
 // the message currently waiting for an answer is re-sent on every reconnect so
 // the human always sees the open question.
+//
+// Whatever the app sends back becomes the agent's next prompt, so the client
+// only talks to a socket that belongs to the current user (see checkSocket).
 package bridge
 
 import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -38,8 +42,10 @@ type Client struct {
 	status    *proto.Envelope // last status; re-sent on reconnect
 	onChange  func(connected bool)
 	appName   string
-	everConn  bool
+	lastErr   error         // why the last connection attempt failed
 	connected chan struct{} // closed while connected; replaced on disconnect
+
+	writeMu sync.Mutex // keeps concurrently written lines from interleaving
 
 	// Backoff between connection attempts. Exposed for tests.
 	MinBackoff time.Duration
@@ -89,6 +95,15 @@ func (c *Client) AppName() string {
 	return c.appName
 }
 
+// Err returns why the last connection attempt failed, or nil while connected
+// or before the first attempt. An error wrapping ErrUntrustedSocket means the
+// client refuses to use the socket, not that the app is merely absent.
+func (c *Client) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastErr
+}
+
 // WaitConnected blocks until the client is connected or ctx is done.
 func (c *Client) WaitConnected(ctx context.Context) bool {
 	for {
@@ -112,7 +127,10 @@ func (c *Client) WaitConnected(ctx context.Context) bool {
 func (c *Client) Run(ctx context.Context) {
 	backoff := c.MinBackoff
 	for {
-		conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", c.path)
+		conn, err := c.dial(ctx)
+		c.mu.Lock()
+		c.lastErr = err
+		c.mu.Unlock()
 		if err == nil {
 			backoff = c.MinBackoff
 			c.serve(ctx, conn)
@@ -132,17 +150,23 @@ func (c *Client) Run(ctx context.Context) {
 	}
 }
 
+func (c *Client) dial(ctx context.Context) (net.Conn, error) {
+	if err := checkSocket(c.path); err != nil {
+		return nil, err
+	}
+	return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", c.path)
+}
+
 // serve runs one connection until it breaks or ctx ends.
 func (c *Client) serve(ctx context.Context, conn net.Conn) {
 	// Handshake: hello, then whatever must survive reconnects.
-	if err := writeLine(conn, c.hello); err != nil {
+	if err := c.writeLine(conn, c.hello); err != nil {
 		conn.Close()
 		return
 	}
 	c.mu.Lock()
 	resend := []*proto.Envelope{c.status, c.pending}
 	c.conn = conn
-	c.everConn = true
 	close(c.connected)
 	onChange := c.onChange
 	c.mu.Unlock()
@@ -159,7 +183,7 @@ func (c *Client) serve(ctx context.Context, conn net.Conn) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			_ = writeLine(conn, proto.Envelope{Type: proto.TypeBye})
+			_ = c.writeLine(conn, proto.Envelope{Type: proto.TypeBye})
 			conn.Close()
 		case <-done:
 		}
@@ -206,6 +230,14 @@ func (c *Client) serve(ctx context.Context, conn net.Conn) {
 // envelope may still be delivered later (see Send).
 var ErrNotConnected = errors.New("dan app not connected")
 
+// ErrUntrustedSocket is wrapped by the connection error when the socket path
+// holds something other than a socket owned by the current user.
+var ErrUntrustedSocket = errors.New("untrusted socket")
+
+func untrusted(path, why string) error {
+	return fmt.Errorf("%w: %s %s", ErrUntrustedSocket, path, why)
+}
+
 // Send delivers an envelope to the app. Messages that expect a reply are
 // remembered and re-sent after a reconnect until Resolve is called; status
 // envelopes are remembered too. Everything else is best effort.
@@ -250,22 +282,20 @@ func (c *Client) write(e proto.Envelope) error {
 	if conn == nil {
 		return ErrNotConnected
 	}
-	if err := writeLine(conn, e); err != nil {
+	if err := c.writeLine(conn, e); err != nil {
 		conn.Close() // the reader notices and triggers a reconnect
 		return err
 	}
 	return nil
 }
 
-var writeMu sync.Mutex
-
-func writeLine(conn net.Conn, e proto.Envelope) error {
+func (c *Client) writeLine(conn net.Conn, e proto.Envelope) error {
 	line, err := proto.Encode(e)
 	if err != nil {
 		return err
 	}
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	_, err = conn.Write(line)
 	return err

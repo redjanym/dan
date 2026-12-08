@@ -248,3 +248,98 @@ func TestNewValidates(t *testing.T) {
 		t.Fatal("DAN_CODEX_BIN override ignored")
 	}
 }
+
+func TestNewResolvesNameAndBinary(t *testing.T) {
+	bin, _ := fakeBinary(t, "", 0)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Dir(bin)); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	a, err := New(" Claude ", Options{Binary: "./" + filepath.Base(bin), Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent runs in another directory, so the path must not stay relative.
+	if got := a.(*Claude).opts.Binary; !filepath.IsAbs(got) {
+		t.Fatalf("binary should be absolute, got %q", got)
+	}
+	if _, err := New("Custom", Options{Command: "true"}); err != nil {
+		t.Fatalf("agent names are case-insensitive: %v", err)
+	}
+}
+
+// heartbeat is a custom agent command that starts a background tool which
+// ignores SIGTERM and appends to file for as long as it lives.
+func heartbeat(file string) string {
+	return `sh -c 'trap "" TERM; while :; do echo x >> "` + file + `"; sleep 0.05; done' & sleep 30`
+}
+
+func waitForFile(t *testing.T, file string) {
+	t.Helper()
+	for i := 0; i < 300; i++ {
+		if b, _ := os.ReadFile(file); len(b) > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the fake agent never started")
+}
+
+// assertQuiet fails if something still appends to file.
+func assertQuiet(t *testing.T, file string) {
+	t.Helper()
+	size := func() int64 {
+		fi, err := os.Stat(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	time.Sleep(150 * time.Millisecond) // let a write in flight land
+	before := size()
+	time.Sleep(400 * time.Millisecond)
+	if after := size(); after != before {
+		t.Fatalf("a process of the agent is still running (%d → %d bytes)", before, after)
+	}
+}
+
+// A cancelled turn must not leave anything behind, not even a tool that
+// ignores SIGTERM.
+func TestCancelKillsStubbornChildren(t *testing.T) {
+	defer func(d time.Duration) { gracePeriod = d }(gracePeriod)
+	gracePeriod = 300 * time.Millisecond
+
+	file := filepath.Join(t.TempDir(), "beat")
+	a := &Custom{opts: Options{Command: heartbeat(file)}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		waitForFile(t, file)
+		cancel()
+	}()
+	if _, err := a.Run(ctx, Turn{Prompt: "x"}, nil); err == nil {
+		t.Fatal("expected cancellation error")
+	}
+	assertQuiet(t, file)
+}
+
+func TestKillAllStopsRunningAgents(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "beat")
+	a := &Custom{opts: Options{Command: heartbeat(file)}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = a.Run(context.Background(), Turn{Prompt: "x"}, nil)
+	}()
+	waitForFile(t, file)
+	KillAll()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the agent kept running after KillAll")
+	}
+	assertQuiet(t, file)
+}
