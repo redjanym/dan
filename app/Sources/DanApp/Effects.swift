@@ -116,13 +116,13 @@ enum EdgeGlow {
     }
 }
 
+/// Animates a window's opacity and returns when the animation has finished.
 @MainActor
 func fade(_ window: NSWindow, to alpha: CGFloat, duration: TimeInterval) async {
-    NSAnimationContext.runAnimationGroup { context in
+    await NSAnimationContext.runAnimationGroup { context in
         context.duration = duration
         window.animator().alphaValue = alpha
     }
-    try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
 }
 
 private struct EdgeGlowView: View {

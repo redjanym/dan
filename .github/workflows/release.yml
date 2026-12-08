@@ -14,10 +14,10 @@ jobs:
     name: CLI release (GoReleaser)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: cli/go.mod
           cache: false
@@ -46,7 +46,7 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: DanKit tests
         working-directory: app
         run: swift test
@@ -97,7 +97,7 @@ jobs:
       TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
       TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'redjanym/homebrew-tap' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Generate the formula and cask
         env:
           GH_TOKEN: ${{ github.token }}
