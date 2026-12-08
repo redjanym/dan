@@ -13,6 +13,7 @@ enum Palette {
     /// A loop of colors (first == last) for angular gradients.
     static let siri: [Color] = [blue, purple, pink, orange, cyan, blue]
     static let listening: [Color] = [red, pink, orange, purple, red]
+    static let warning: [Color] = [orange, red, orange, pink, orange]
 
     static var accentGradient: LinearGradient {
         LinearGradient(gradient: Gradient(colors: [pink, purple, blue]), startPoint: .topLeading, endPoint: .bottomTrailing)

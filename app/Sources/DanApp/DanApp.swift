@@ -37,10 +37,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         model.onAnnounce = { [weak notice] message in notice?.show(messageID: message.id) }
         model.onDismiss = { [weak notice] id in notice?.dismiss(ifShowing: id) }
-        model.onListening = { [weak notice] messageID in notice?.show(messageID: messageID) }
+        // The popover has its own listening bar and problem line, so the
+        // notice only appears while the popover is closed.
+        model.onListening = { [weak notice, weak statusItem] messageID in
+            guard statusItem?.isPopoverShown != true else { return }
+            notice?.show(messageID: messageID)
+        }
+        model.onProblem = { [weak notice, weak statusItem] text, settings in
+            guard statusItem?.isPopoverShown != true else { return }
+            notice?.show(problem: text, settings: settings)
+        }
         statusItem.onPopoverShown = { [weak notice] in
             notice?.hide()
             model.popoverOpened()
+        }
+        // Closing the popover (or a permission prompt taking focus) mustn't
+        // hide an ongoing voice reply: carry on in the notice.
+        statusItem.onPopoverClosed = { [weak notice] in
+            guard model.isListening else { return }
+            notice?.show(messageID: model.recordingDestination?.messageID)
         }
 
         if case .alreadyRunning? = model.start() {

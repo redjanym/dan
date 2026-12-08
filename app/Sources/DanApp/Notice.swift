@@ -2,6 +2,13 @@ import AppKit
 import DanKit
 import SwiftUI
 
+/// Something that stopped a voice reply, with the System Settings pane that
+/// fixes it.
+struct NoticeProblem {
+    var text: String
+    var settings: URL?
+}
+
 /// The small glowing pill that drops out of the menu bar when an agent has
 /// something to say. It never takes focus from the app you're working in.
 @MainActor
@@ -12,6 +19,7 @@ final class NoticeController {
     private let anchor: @MainActor () -> NSRect?
     private var panel: NoticePanel?
     private var messageID: String?
+    private var problem: NoticeProblem?
     private var hovering = false
     private var deadline = Date()
     private var watcher: Task<Void, Never>?
@@ -24,13 +32,25 @@ final class NoticeController {
 
     /// Shows the notice for a message (or the listening state when nil).
     func show(messageID: String?) {
+        present(messageID: messageID, problem: nil, seconds: Preferences.noticeSeconds)
+    }
+
+    /// Shows why a voice reply didn't work.
+    func show(problem text: String, settings: URL?) {
+        present(messageID: nil, problem: NoticeProblem(text: text, settings: settings),
+                seconds: max(Preferences.noticeSeconds, 12))
+    }
+
+    private func present(messageID: String?, problem: NoticeProblem?, seconds: TimeInterval) {
         self.messageID = messageID
+        self.problem = problem
         generation += 1
         let panel = self.panel ?? NoticePanel(size: Self.size)
         self.panel = panel
 
         let view = NoticeView(
             messageID: messageID,
+            problem: problem,
             onHover: { [weak self] inside in self?.hovering = inside },
             onClose: { [weak self] in self?.hide() }
         ).environmentObject(model)
@@ -47,13 +67,13 @@ final class NoticeController {
             context.duration = 0.18
             panel.animator().alphaValue = 1
         }
-        deadline = Date().addingTimeInterval(Preferences.noticeSeconds)
+        deadline = Date().addingTimeInterval(seconds)
         watch()
     }
 
     /// Hides the notice if it is showing this message.
     func dismiss(ifShowing id: String) {
-        guard messageID == id, !model.isRecording else { return }
+        guard problem == nil, messageID == id, !model.isListening else { return }
         hide()
     }
 
@@ -69,6 +89,7 @@ final class NoticeController {
             panel.orderOut(nil)
             panel.contentView = nil
             self.messageID = nil
+            self.problem = nil
         }
     }
 
@@ -80,6 +101,12 @@ final class NoticeController {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard let self else { return }
+                if self.messageID == nil, self.problem == nil, !self.model.isListening {
+                    // A voice reply that wasn't for a particular message
+                    // ended: nothing left to show.
+                    self.hide()
+                    return
+                }
                 if self.isBusy || self.hovering {
                     self.deadline = max(self.deadline, Date().addingTimeInterval(3))
                 } else if Date() >= self.deadline {
@@ -91,7 +118,7 @@ final class NoticeController {
     }
 
     private var isBusy: Bool {
-        model.isRecording || (messageID != nil && model.speech.speakingID == messageID)
+        (problem == nil && model.isListening) || (messageID != nil && model.speech.speakingID == messageID)
     }
 
     private func position(_ panel: NSPanel) {
@@ -149,6 +176,7 @@ final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
 struct NoticeView: View {
     @EnvironmentObject private var model: AppModel
     let messageID: String?
+    let problem: NoticeProblem?
     let onHover: @MainActor (Bool) -> Void
     let onClose: @MainActor () -> Void
     @State private var appeared = false
@@ -162,13 +190,25 @@ struct NoticeView: View {
         return model.replySession
     }
 
-    private var listening: Bool { model.isRecording }
+    private var listening: Bool { problem == nil && model.isListening }
     private var speaking: Bool { messageID != nil && model.speech.speakingID == messageID }
+    private var glowColors: [Color] {
+        if problem != nil { return Palette.warning }
+        return listening ? Palette.listening : Palette.siri
+    }
 
     var body: some View {
         HStack(spacing: 12) {
-            OrbView(mode: listening ? .listening : (speaking ? .speaking : .idle), level: model.recorder.level)
-                .frame(width: 40, height: 40)
+            if problem != nil {
+                Image(systemName: "mic.slash.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(Palette.orange)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Palette.orange.opacity(0.16)))
+            } else {
+                OrbView(mode: listening ? .listening : (speaking ? .speaking : .idle), level: model.recorder.level)
+                    .frame(width: 40, height: 40)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(headline)
@@ -182,9 +222,9 @@ struct NoticeView: View {
                     }
                 }
                 Text(bodyText)
-                    .font(.system(size: 13))
+                    .font(.system(size: problem == nil ? 13 : 12))
                     .foregroundColor(.white.opacity(0.94))
-                    .lineLimit(2)
+                    .lineLimit(problem == nil ? 2 : 3)
                     .truncationMode(listening ? .head : .tail)
             }
             Spacer(minLength: 4)
@@ -197,9 +237,9 @@ struct NoticeView: View {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(Color.black.opacity(0.84))
         )
-        .overlay(GlowBorder(cornerRadius: 26, lineWidth: 1.5, colors: listening ? Palette.listening : Palette.siri))
+        .overlay(GlowBorder(cornerRadius: 26, lineWidth: 1.5, colors: glowColors))
         .background(
-            GlowBorder(cornerRadius: 26, lineWidth: 10, colors: listening ? Palette.listening : Palette.siri)
+            GlowBorder(cornerRadius: 26, lineWidth: 10, colors: glowColors)
                 .blur(radius: 14)
                 .opacity(0.9)
         )
@@ -217,7 +257,8 @@ struct NoticeView: View {
     }
 
     private var headline: String {
-        if listening { return "LISTENING" }
+        if problem != nil { return "VOICE REPLY" }
+        if listening { return model.isRecording ? "LISTENING" : "STARTING" }
         guard let message else { return "DAN" }
         var label: String
         switch message.kind {
@@ -233,13 +274,16 @@ struct NoticeView: View {
     }
 
     private var bodyText: String {
+        if let problem { return problem.text }
         if listening {
+            guard model.isRecording else { return "Starting the microphone…" }
             return model.recorder.transcript.isEmpty ? "Speak your reply…" : model.recorder.transcript
         }
         return message?.text ?? ""
     }
 
     private var accent: Color {
+        if problem != nil { return Palette.orange }
         if listening { return Palette.red }
         switch message?.kind {
         case .question?: return Palette.pink
@@ -251,9 +295,21 @@ struct NoticeView: View {
 
     @ViewBuilder private var controls: some View {
         HStack(spacing: 6) {
-            if listening {
-                PillButton(symbol: "paperplane.fill", help: "Send reply", prominent: true) {
-                    model.finishRecording(send: true)
+            if let problem {
+                if let url = problem.settings {
+                    PillButton(symbol: "gearshape.fill", help: "Open System Settings", prominent: true) {
+                        _ = NSWorkspace.shared.open(url)
+                        onClose()
+                    }
+                }
+                PillButton(symbol: "xmark", help: "Dismiss") {
+                    onClose()
+                }
+            } else if listening {
+                if model.isRecording {
+                    PillButton(symbol: "paperplane.fill", help: "Send reply", prominent: true) {
+                        model.finishRecording(send: true)
+                    }
                 }
                 PillButton(symbol: "xmark", help: "Cancel") {
                     model.finishRecording(send: false)
