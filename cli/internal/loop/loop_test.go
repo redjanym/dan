@@ -330,3 +330,45 @@ func TestStopSaidDuringTurnEndsAfterIt(t *testing.T) {
 		t.Fatalf("last message %+v", last)
 	}
 }
+
+// A "stop" said while a turn runs must end the session even if that turn
+// fails, instead of lingering and ending the session one turn later.
+func TestStopSaidDuringFailedTurnEndsSession(t *testing.T) {
+	b := newFakeBridge()
+	a := &scriptedAgent{errs: []error{errors.New("claude exited with status 1: overloaded")}}
+	a.onTurn = func(n int) {
+		b.replies <- bridge.Reply{Text: "stop", Source: proto.SourceVoice}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err, _ := run(t, Options{Agent: a, Bridge: b, Prompt: "build", Autonomous: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.prompts) != 1 {
+		t.Fatalf("expected one turn, got %q", a.prompts)
+	}
+	msgs := b.messages()
+	if len(msgs) != 2 || msgs[0].Kind != "error" || msgs[0].ExpectsReply || msgs[1].Text != "Okay, ending the session." {
+		t.Fatalf("messages = %+v", msgs)
+	}
+}
+
+func TestNoteSaidDuringFailedTurnIsPassedOn(t *testing.T) {
+	b := newFakeBridge()
+	a := &scriptedAgent{
+		errs:    []error{errors.New("boom")},
+		outputs: []string{"", `<dan-report kind="verdict">Done.</dan-report>`},
+	}
+	a.onTurn = func(n int) {
+		if n == 0 {
+			b.replies <- bridge.Reply{Text: "use tabs", Source: proto.SourceVoice}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	voice(b, "retry", "stop")
+	if _, err, _ := run(t, Options{Agent: a, Bridge: b, Prompt: "build", Autonomous: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.prompts) != 2 || !strings.HasPrefix(a.prompts[1], "build") || !strings.Contains(a.prompts[1], "use tabs") {
+		t.Fatalf("the retry should carry the note: %q", a.prompts)
+	}
+}

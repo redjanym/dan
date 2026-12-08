@@ -171,6 +171,17 @@ final class InboxTests: XCTestCase {
         XCTAssertNil(inbox.sessions["s1"])
     }
 
+    func testSecondHelloOnAConnectionEndsTheFirstSession() {
+        var inbox = Inbox(appIdentifier: "Dan/test")
+        _ = inbox.handle(.received(1, Envelope(type: "hello", session: SessionInfo(id: "a"))))
+        _ = inbox.handle(.received(1, Envelope(type: "message", id: "m-1", kind: "update", text: "Hi.")))
+        _ = inbox.handle(.received(1, Envelope(type: "hello", session: SessionInfo(id: "b"))))
+        XCTAssertEqual(inbox.connectedSessions.map(\.id), ["b"])
+        XCTAssertEqual(inbox.sessions["a"]?.state, "ended")
+        _ = inbox.handle(.disconnected(1))
+        XCTAssertTrue(inbox.connectedSessions.isEmpty)
+    }
+
     func testPingAndMessageLimit() {
         var inbox = Inbox(appIdentifier: "Dan", messageLimit: 3)
         XCTAssertEqual(inbox.handle(.received(1, .ping)), [.send(.pong, 1)])
@@ -257,14 +268,51 @@ final class BridgeServerTests: XCTestCase {
         }
     }
 
-    func testReplacesStaleSocketFile() throws {
+    func testReplacesStaleSocket() throws {
         let path = directory + "/stale.sock"
-        _ = FileManager.default.createFile(atPath: path, contents: Data())
+        try leaveStaleSocket(at: path)
+        XCTAssertFalse(BridgeServer.canConnect(to: path))
+
         let server = BridgeServer(path: path)
         XCTAssertNoThrow(try server.start())
         XCTAssertTrue(BridgeServer.canConnect(to: path))
         server.stop()
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
+    /// The path is configurable, so it may point at something precious.
+    func testNeverDeletesAFileThatIsNotASocket() throws {
+        let path = directory + "/notes.txt"
+        let contents = Data("keep me".utf8)
+        XCTAssertTrue(FileManager.default.createFile(atPath: path, contents: contents))
+        XCTAssertThrowsError(try BridgeServer(path: path).start()) { error in
+            XCTAssertEqual(error as? BridgeError, .notASocket(path))
+        }
+        XCTAssertEqual(FileManager.default.contents(atPath: path), contents)
+    }
+
+    /// Even with a wide-open umask the socket is never created for others.
+    func testSocketIsPrivateWhateverTheUmask() throws {
+        let path = directory + "/umask.sock"
+        let previous = umask(0)
+        defer { umask(previous) }
+        let server = BridgeServer(path: path)
+        try server.start()
+        defer { server.stop() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(umask(0), 0, "the server must restore the umask")
+    }
+
+    func testPeerUserID() throws {
+        let path = directory + "/peer.sock"
+        let server = BridgeServer(path: path)
+        try server.start()
+        defer { server.stop() }
+        let client = try Client(path: path)
+        defer { client.close() }
+        XCTAssertEqual(BridgeServer.peerUserID(of: client.fd), geteuid())
+        XCTAssertNil(BridgeServer.peerUserID(of: -1))
     }
 
     func testPathTooLong() {
@@ -273,4 +321,18 @@ final class BridgeServerTests: XCTestCase {
             XCTAssertEqual(error as? BridgeError, .pathTooLong(path))
         }
     }
+}
+
+/// Leaves a socket file nobody listens on, as a crash does. A free function,
+/// because inside an XCTestCase `bind` means Cocoa bindings on macOS.
+private func leaveStaleSocket(at path: String) throws {
+    let fd = socket(AF_UNIX, socketStreamType, 0)
+    defer { closeDescriptor(fd) }
+    var address = try BridgeServer.address(for: path)
+    let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard bound == 0 else { throw BridgeError.system("bind", errno) }
 }

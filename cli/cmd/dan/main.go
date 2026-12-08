@@ -125,6 +125,18 @@ func parseArgs(fs *flag.FlagSet, args []string) (positional, passthrough []strin
 	}
 }
 
+// stringFlag registers one string flag under every given name.
+func stringFlag(fs *flag.FlagSet, target *string, names ...string) {
+	for _, name := range names {
+		fs.StringVar(target, name, *target, "")
+	}
+}
+
+// stopSignals end a session: Ctrl+C, kill, and the terminal going away. The
+// agent runs in its own process group and gets none of them directly, so dan
+// has to handle each one or the agent would keep working with nobody there.
+var stopSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
 type runFlags struct {
 	agent, model, file, dir, name, resume        string
 	permissionMode, sandbox, cmd, agentBin, sock string
@@ -136,30 +148,19 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var f runFlags
 	fs := flag.NewFlagSet("dan", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	for _, n := range []string{"a", "agent"} {
-		fs.StringVar(&f.agent, n, "", "")
-	}
-	for _, n := range []string{"m", "model"} {
-		fs.StringVar(&f.model, n, "", "")
-	}
-	for _, n := range []string{"f", "file"} {
-		fs.StringVar(&f.file, n, "", "")
-	}
-	for _, n := range []string{"C", "dir"} {
-		fs.StringVar(&f.dir, n, "", "")
-	}
-	for _, n := range []string{"n", "name"} {
-		fs.StringVar(&f.name, n, "", "")
-	}
-	for _, n := range []string{"v", "verbose"} {
-		fs.BoolVar(&f.verbose, n, false, "")
-	}
-	fs.StringVar(&f.resume, "resume", "", "")
-	fs.StringVar(&f.permissionMode, "permission-mode", "", "")
-	fs.StringVar(&f.sandbox, "sandbox", "", "")
-	fs.StringVar(&f.cmd, "cmd", "", "")
-	fs.StringVar(&f.agentBin, "agent-bin", "", "")
-	fs.StringVar(&f.sock, "socket", "", "")
+	stringFlag(fs, &f.agent, "a", "agent")
+	stringFlag(fs, &f.model, "m", "model")
+	stringFlag(fs, &f.file, "f", "file")
+	stringFlag(fs, &f.dir, "C", "dir")
+	stringFlag(fs, &f.name, "n", "name")
+	stringFlag(fs, &f.resume, "resume")
+	stringFlag(fs, &f.permissionMode, "permission-mode")
+	stringFlag(fs, &f.sandbox, "sandbox")
+	stringFlag(fs, &f.cmd, "cmd")
+	stringFlag(fs, &f.agentBin, "agent-bin")
+	stringFlag(fs, &f.sock, "socket")
+	fs.BoolVar(&f.verbose, "v", false, "")
+	fs.BoolVar(&f.verbose, "verbose", false, "")
 	fs.BoolVar(&f.step, "step", false, "")
 	fs.BoolVar(&f.yolo, "yolo", false, "")
 	fs.BoolVar(&f.noRetry, "no-report-retry", false, "")
@@ -231,12 +232,13 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interrupts := make(chan os.Signal, 2)
-	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(interrupts, stopSignals...)
 	go func() {
 		<-interrupts
 		fmt.Fprintln(stderr, "\nStopping… (press Ctrl+C again to force quit)")
 		cancel()
 		<-interrupts
+		agent.KillAll() // or the agent would outlive dan
 		os.Exit(130)
 	}()
 
@@ -265,8 +267,15 @@ func cmdRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	label := agentLabel(ag.Name())
 	out.Banner(label, sessionName, !f.step)
-	waitCtx, waitCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	wait := 1500 * time.Millisecond
+	if _, err := os.Stat(sock); err != nil {
+		wait = 0 // the app is not running; start right away
+	}
+	waitCtx, waitCancel := context.WithTimeout(ctx, wait)
 	if !client.WaitConnected(waitCtx) {
+		if err := client.Err(); errors.Is(err, bridge.ErrUntrustedSocket) {
+			out.Warn("not using the Dan.app socket: %v", err)
+		}
 		out.Bridge(false)
 		announced.Store(true)
 	}
@@ -359,6 +368,22 @@ func connect(ctx context.Context, sock, name string, wait time.Duration) (*bridg
 	return c, done, c.WaitConnected(wctx)
 }
 
+// appProblem says why the app can't be reached.
+func appProblem(c *bridge.Client) string {
+	if err := c.Err(); errors.Is(err, bridge.ErrUntrustedSocket) {
+		return "not using the Dan.app socket: " + err.Error()
+	}
+	return "Dan.app is not running"
+}
+
+func validKind(kind string) bool {
+	switch kind {
+	case proto.KindQuestion, proto.KindUpdate, proto.KindVerdict, proto.KindError:
+		return true
+	}
+	return false
+}
+
 func cmdAsk(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("dan ask", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -373,8 +398,8 @@ func cmdAsk(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.BoolVar(&noFallback, "no-terminal", false, "")
 	positional, _, err := parseArgs(fs, args)
 	question := strings.TrimSpace(strings.Join(positional, " "))
-	if err != nil || question == "" {
-		fmt.Fprintln(stderr, "usage: dan ask [--name NAME] [--timeout 10m] [--no-terminal] <question...>\n\nSpeaks the question through Dan.app and prints the answer to stdout.")
+	if err != nil || question == "" || !validKind(kind) {
+		fmt.Fprintln(stderr, "usage: dan ask [--name NAME] [--timeout 10m] [--no-terminal] [--kind question|update|verdict|error] <question...>\n\nSpeaks the question through Dan.app and prints the answer to stdout.")
 		return 2
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -391,14 +416,14 @@ func cmdAsk(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var lines <-chan string
 	if noFallback {
 		if !ok {
-			fmt.Fprintln(stderr, "dan: Dan.app is not running")
+			fmt.Fprintln(stderr, "dan: "+appProblem(client))
 			return 3
 		}
 	} else {
 		lines = readLines(stdin)
 		fmt.Fprintf(stderr, "? %s\n", question)
 		if !ok {
-			fmt.Fprintln(stderr, "  (Dan.app is not running — type your answer)")
+			fmt.Fprintf(stderr, "  (%s — type your answer)\n", appProblem(client))
 		}
 	}
 	id := newID("m-")
@@ -420,7 +445,7 @@ func cmdAsk(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if !open {
 				lines = nil
 				if !client.Connected() && !ok {
-					fmt.Fprintln(stderr, "dan: Dan.app is not running and stdin is closed")
+					fmt.Fprintln(stderr, "dan: "+appProblem(client)+" and stdin is closed")
 					return 3
 				}
 				continue
@@ -445,7 +470,7 @@ func cmdSay(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&kind, "kind", proto.KindUpdate, "")
 	positional, _, err := parseArgs(fs, args)
 	text := strings.TrimSpace(strings.Join(positional, " "))
-	if err != nil || text == "" {
+	if err != nil || text == "" || !validKind(kind) {
 		fmt.Fprintln(stderr, "usage: dan say [--name NAME] [--kind update|verdict|question|error] <message...>")
 		return 2
 	}
@@ -453,7 +478,7 @@ func cmdSay(args []string, stdout, stderr io.Writer) int {
 	client, done, ok := connect(ctx, sock, name, 3*time.Second)
 	defer func() { cancel(); <-done }()
 	if !ok {
-		fmt.Fprintln(stderr, "dan: Dan.app is not running")
+		fmt.Fprintln(stderr, "dan: "+appProblem(client))
 		return 3
 	}
 	if err := client.Send(proto.Envelope{Type: proto.TypeMessage, ID: newID("m-"), Kind: kind, Text: report.Speakable(text), Detail: text}); err != nil {
@@ -465,7 +490,7 @@ func cmdSay(args []string, stdout, stderr io.Writer) int {
 
 func signalCancel(cancel context.CancelFunc) {
 	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(ch, stopSignals...)
 	go func() {
 		<-ch
 		cancel()
@@ -512,6 +537,9 @@ func cmdDoctor(stdout io.Writer) int {
 			app = "connected"
 		}
 		fmt.Fprintf(stdout, "  ● running (%s)\n", app)
+	} else if err := client.Err(); errors.Is(err, bridge.ErrUntrustedSocket) {
+		ok = false
+		fmt.Fprintf(stdout, "  ○ refused — %v\n    dan only connects to a socket owned by you.\n", err)
 	} else {
 		ok = false
 		fmt.Fprintln(stdout, "  ○ not reachable — start Dan.app (download: https://github.com/redjanym/dan/releases/latest)")

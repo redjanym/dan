@@ -104,7 +104,7 @@ Arguments after `--` go straight to the agent, for example `dan "fix the build" 
 
 - **When the agent is waiting**, whatever you type in the terminal or say in Dan.app is your answer.
 - **While the agent is working**, anything you type or say is noted and passed on with the next prompt.
-- **`stop`** (or "that's all", "we're done") ends the session after the current turn. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it immediately. Press it twice to force quit.
+- **`stop`** (or "that's all", "we're done") ends the session after the current turn. <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it immediately. Press it twice to force quit. Either way, and when you close the terminal, the agent and the commands it started are stopped too.
 - **If the agent fails**, Dan tells you and waits. Answer `retry` to run the same prompt again, or give new instructions.
 
 Dan works without the app too. It prints each report, you answer in the terminal, and it connects to the app as soon as the app starts.
@@ -189,7 +189,7 @@ log stream --predicate 'subsystem == "io.github.redjanym.dan"' --level debug
 
 ## Privacy
 
-- `dan` and Dan.app talk over a Unix socket at `~/.dan/dan.sock`. Only your user can open it (mode `0600` in a `0700` folder). Nothing listens on the network.
+- `dan` and Dan.app talk over a Unix socket at `~/.dan/dan.sock`. Only your user can open it (mode `0600` in a `0700` folder). The app also turns away connections from other users, and `dan` refuses a socket that isn't yours, so this holds if you move the socket with `DAN_SOCKET`. Nothing listens on the network.
 - Speech recognition uses Apple's Speech framework and requires on-device recognition whenever your Mac supports it. Speech is synthesized on your Mac.
 - Dan has no server, account, analytics or telemetry. Your agent sees the text of your answers, as if you had typed them.
 

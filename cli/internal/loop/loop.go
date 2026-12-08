@@ -107,19 +107,31 @@ func (s *session) run(ctx context.Context) (Summary, error) {
 			if ctx.Err() != nil {
 				return s.summary(sessionID), ctx.Err()
 			}
+			failure := fmt.Sprintf("%s failed: %s.", s.AgentLabel, shortError(err))
+			notes := s.takePending()
+			if saidStop(notes) {
+				// The human already asked to stop while the agent worked.
+				return s.end(sessionID, &report.Report{Kind: report.Error, Text: failure}, err.Error())
+			}
 			// Let the human decide what to do about a failure.
 			in, aerr := s.ask(ctx, report.Report{
 				Kind: report.Error,
-				Text: fmt.Sprintf("%s failed: %s. Say retry to try again, or tell me what to do instead.", s.AgentLabel, shortError(err)),
+				Text: failure + " Say retry to try again, or tell me what to do instead.",
 			}, err.Error())
 			if aerr != nil {
 				return s.summary(sessionID), aerr
 			}
 			if report.IsStop(in.Text) {
-				return s.summary(sessionID), nil
+				return s.end(sessionID, nil, "")
 			}
-			if !isRetry(in.Text) {
+			// What the human said during the failed turn still counts.
+			switch {
+			case !isRetry(in.Text) && len(notes) > 0:
+				prompt = notesPrompt(notes) + "\n\nThe human's answer: " + in.Text
+			case !isRetry(in.Text):
 				prompt = in.Text
+			case len(notes) > 0:
+				prompt += "\n\n" + notesPrompt(notes)
 			}
 			continue
 		}
@@ -129,13 +141,8 @@ func (s *session) run(ctx context.Context) (Summary, error) {
 
 		rep, rest := s.report(ctx, res, sessionID)
 		notes := s.takePending()
-		for _, n := range notes {
-			if report.IsStop(n.Text) {
-				s.UI.Report(rep)
-				s.notify(rep, rest, false)
-				s.notify(report.Report{Kind: report.Verdict, Text: "Okay, ending the session."}, "", false)
-				return s.summary(sessionID), nil
-			}
+		if saidStop(notes) {
+			return s.end(sessionID, &rep, rest)
 		}
 
 		if rep.Kind == report.Update && s.Autonomous {
@@ -159,14 +166,34 @@ func (s *session) run(ctx context.Context) (Summary, error) {
 		}
 		autoTurns = 0
 		if report.IsStop(in.Text) {
-			s.notify(report.Report{Kind: report.Verdict, Text: "Okay, ending the session."}, "", false)
-			return s.summary(sessionID), nil
+			return s.end(sessionID, nil, "")
 		}
 		prompt = in.Text
 		if len(notes) > 0 {
 			prompt = notesPrompt(notes) + "\n\nThe human's answer: " + in.Text
 		}
 	}
+}
+
+// end closes the session at the human's request, after passing on a last
+// report they haven't heard yet, if there is one.
+func (s *session) end(sessionID string, last *report.Report, detail string) (Summary, error) {
+	if last != nil {
+		s.UI.Report(*last)
+		s.notify(*last, detail, false)
+	}
+	s.notify(report.Report{Kind: report.Verdict, Text: "Okay, ending the session."}, "", false)
+	return s.summary(sessionID), nil
+}
+
+// saidStop reports whether any of the notes asks to end the session.
+func saidStop(notes []humanInput) bool {
+	for _, n := range notes {
+		if report.IsStop(n.Text) {
+			return true
+		}
+	}
+	return false
 }
 
 // turn runs the agent once, collecting anything the human says meanwhile.

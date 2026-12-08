@@ -46,6 +46,9 @@ final class AppModel: ObservableObject {
     private var events: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
     private var replyCounter = 0
+    /// Writes happen off the main thread, one at a time so envelopes reach
+    /// the CLI in the order they were sent.
+    private let sendQueue = DispatchQueue(label: "io.github.redjanym.dan.send", qos: .userInitiated)
     /// The recorder is still starting (macOS may be asking for permission).
     private var startPending = false
 
@@ -143,7 +146,7 @@ final class AppModel: ObservableObject {
 
     private func send(_ envelope: Envelope, to connection: ConnectionID) {
         guard let server else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
+        sendQueue.async {
             server.send(envelope, to: connection)
         }
     }
